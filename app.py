@@ -9,7 +9,16 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 ROOT = Path(__file__).resolve().parent
-BACKEND = os.getenv('CI_BACKEND_URL', 'http://127.0.0.1:8082').rstrip('/')
+BACKEND = (os.getenv('CI_PYTHON_BACKEND_URL') or os.getenv('CI_BACKEND_URL') or 'http://127.0.0.1:8082').rstrip('/')
+# Composite Python ASK combines intent, Git, source and business evidence.
+# Keep other gateway timeouts unchanged; allow a bounded longer read for ASK.
+def ask_timeout_seconds():
+    try:
+        return max(90, min(600, int(os.getenv('CI_PYTHON_ASK_TIMEOUT_SECONDS', '240'))))
+    except ValueError:
+        return 240
+
+
 ALLOWED = {
  '/api/python-intelligence/ask', '/api/projects/history-sync', '/api/projects/history-search', '/api/projects/select', '/health', '/api/projects', '/api/projects/register', '/api/projects/import-git', '/api/jira-knowledge', '/api/jira-knowledge/search',
  '/api/knowledge-agent/ask', '/api/test-suites/search', '/api/test-suites/documents', '/api/knowledge-base/documents', '/api/knowledge-base/search',
@@ -38,17 +47,18 @@ async def gateway(path: str, request: Request):
         raise HTTPException(404, 'Route is not exposed by the UI gateway')
     params = dict(request.query_params)
     data = await request.body() if request.method in ('POST','PATCH') else None
+    read_timeout = ask_timeout_seconds() if route == '/api/python-intelligence/ask' else 90
     try:
-        async with httpx.AsyncClient(timeout=90) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(read_timeout, connect=5), trust_env=False) as client:
             resp = await client.request(request.method, BACKEND + route, params=params, content=data,
                 headers={'content-type':'application/json'} if data else {})
         if resp.status_code >= 400:
             raise HTTPException(resp.status_code, detail=resp.text[:700])
         return resp.json()
     except httpx.ReadTimeout as exc:
-        raise HTTPException(504, "Backend response exceeded the 90-second read timeout; analysis may still be running. Check backend logs before retrying.") from exc
+        raise HTTPException(504, f"Backend response exceeded the {read_timeout}-second read timeout; analysis may still be running. Check backend logs before retrying.") from exc
     except httpx.RequestError as exc:
-        raise HTTPException(502, f'Backend unavailable at configured CI_BACKEND_URL: {type(exc).__name__}') from exc
+        raise HTTPException(502, f'Python backend unavailable at {BACKEND}: {type(exc).__name__}. Start the Python backend before opening the UI.') from exc
     except ValueError as exc:
         raise HTTPException(502, 'Backend returned non-JSON response') from exc
 
@@ -69,7 +79,7 @@ async def events(query: str, project_path: str = "", project: str = ""):
 
     async def stream():
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=10)) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=10), trust_env=False) as client:
                 async with client.stream('POST', BACKEND + '/api/investigations/events',
                                          json={'query': query, 'project_path': selected}) as response:
                     response.raise_for_status()

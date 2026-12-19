@@ -128,3 +128,34 @@ body.ci-other-workspace #ciLive{display:none!important}
 #mainBody .hub-stats{display:grid!important;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px} #mainBody .hub-stats strong,#mainBody .hub-stats span{display:block!important} .py-commit-link{padding:10px 12px}.py-commit-link a{color:#93c5fd;text-decoration:underline}
 
 .py-jira-group{margin:10px 0}.py-jira-body{padding:12px}.py-jira-body>.ci-source-group{margin:8px 0 8px 12px}.py-jira-body>p{white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* Python JIRA range comparison: ticket-specific changes vs net snapshot changes. */
+.py-range-panel .muted{line-height:1.55}
+.py-range-metrics,.py-range-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+.py-range-metrics{grid-template-columns:repeat(4,minmax(0,1fr));margin:16px 0}
+.py-range-metrics>div,.py-range-ticket{border:1px solid #31536d;background:#152e44;border-radius:9px;padding:14px;min-width:0}
+.py-range-metrics b,.py-range-metrics span{display:block}
+.py-range-metrics b{color:#eff8ff;font-size:24px}
+.py-range-metrics span{font-size:12px;color:#a9c9e0;margin-top:4px}
+.py-range-ticket-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.py-range-ticket-head>.muted{font-size:11px;flex-basis:100%}
+.py-range-ticket-head strong{font-size:18px;color:#a8ceff}
+.py-range-count{margin-left:auto;color:#a9c9e0;font-size:12px}
+.py-range-ticket h4{overflow-wrap:anywhere;margin:0 0 8px}
+.py-range-ticket p{white-space:pre-wrap;overflow-wrap:anywhere}
+.py-range-boundary{display:grid;gap:5px;padding:10px 0;color:#c6dfef;overflow-wrap:anywhere}
+.py-range-boundary small{color:var(--muted)}
+.py-range-files,.py-range-diff-body{padding:8px 12px;min-width:0}
+.py-range-files>.muted{margin:8px 0}
+.py-range-file{display:flex;align-items:baseline;gap:10px;padding:9px 0;border-bottom:1px solid #294154}
+.py-range-file:last-child{border-bottom:0}
+.py-range-file code,.py-range-path code{font-size:12px;overflow-wrap:anywhere;white-space:pre-wrap;min-width:0}
+.py-range-status{font-size:11px;border:1px solid #46647c;border-radius:5px;padding:3px 6px;flex-shrink:0;color:#b5d7ef}
+.py-range-status.added{color:#9ee9ba;border-color:#3b8060}
+.py-range-status.deleted{color:#ffb5b5;border-color:#87535c}
+.py-range-path>.py-range-grid{padding:10px}
+.py-range-grid>.py-range-list{min-width:0}
+.py-range-ticket-diffs{min-width:0}
+.py-range-ticket-diffs h5{margin:4px 0 8px;font-size:13px;color:#c9e3f9}
+.py-range-ticket-diffs summary>span:first-child{overflow-wrap:anywhere;min-width:0}
+@media(max-width:900px){.py-range-grid{grid-template-columns:minmax(0,1fr)}.py-range-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}

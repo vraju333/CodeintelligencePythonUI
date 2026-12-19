@@ -1,5 +1,5 @@
 'use strict';
-const $=id=>document.getElementById(id);let ciViewEpoch=0;const state={result:null,investigation:null,question:'',tab:'overview',view:'ask',project:'',recent:[]};
+const $=id=>document.getElementById(id);let ciViewEpoch=0;let askRunId=0;const state={result:null,investigation:null,question:'',tab:'overview',view:'ask',project:'',recent:[]};
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Resolve issue links only from registered Jira sources in the selected workspace.
 const jiraKeyPattern=/^[A-Z][A-Z0-9_]*-\d+$/;
@@ -46,7 +46,7 @@ const fmt=x=>typeof x==='string'?x:JSON.stringify(x,null,2);
 const item=(title,body)=>`<div class="item"><strong>${jiraTitle(title)}</strong><small>${esc(body)}</small></div>`;
 const notice=s=>`<div class="notice">${esc(s)}</div>`;
 function toast(msg){$('toast').textContent=msg;$('toast').style.display='block';setTimeout(()=>$('toast').style.display='none',3500)}
-async function api(path,opts={}){if(!PROJECT_FREE_PATHS.has(path.split('?')[0])){if(!state.project)throw Error('Select an indexed project first.');path=projectApiPath(path);opts=projectBody(opts)}const requestOptions={...opts};if(!requestOptions.method||String(requestOptions.method).toUpperCase()==='GET')requestOptions.cache='no-store';const res=await fetch('/ui/api'+path,requestOptions);const data=await res.json().catch(()=>({}));if(!res.ok)throw Error(data.detail||`HTTP ${res.status}`);return data}
+async function api(path,opts={}){if(!PROJECT_FREE_PATHS.has(path.split('?')[0])){if(!state.project)throw Error('Select an indexed project first.');path=projectApiPath(path);opts=projectBody(opts)}const requestOptions={...opts};if(!requestOptions.method||String(requestOptions.method).toUpperCase()==='GET')requestOptions.cache='no-store';const res=await fetch('/ui/api'+path,requestOptions);const data=await res.json().catch(()=>({}));if(!res.ok){const error=Error(data.detail||`HTTP ${res.status}`);error.httpStatus=res.status;throw error}return data}
 // A workspace project is required for every project-scoped operation.
 const PROJECT_FREE_PATHS=new Set(['/health','/api/projects','/api/projects/register','/api/projects/import-git','/api/storage/status']);
 function requireProject(){
@@ -697,7 +697,8 @@ function investigationPanels(){
  return `<section class="section"><h3>Investigation evidence</h3><p class="muted">Source-backed and candidate evidence are displayed separately; missing test records do not establish missing coverage.</p>${inv.evidence.map(panel=>`<details class="item"><summary><strong>${esc(panel.title)}</strong> · ${esc(panel.classification)}${panel.count===undefined?'':' · '+panel.count}</summary><pre class="evidence">${esc(fmt(panel.items))}</pre></details>`).join('')}${(inv.warnings||[]).map(w=>`<p class="muted">${esc(w)}</p>`).join('')}</section>`;
 }
 function renderAnswer(r){
- if(r?.intent && Array.isArray(r.requirements || r.history?.commits || r.document_candidates)){renderPythonAnswer(r);return;}
+ if(r?.status==='REQUEST_FAILED'&&r?.question){state.result=r;$('mainTitle').textContent='Results';$('mainBody').innerHTML=notice(r.reason);return;}
+ if(r?.retrieval_dsl){renderPythonAnswer(r);return;}
  // Ownership-gate responses are terminal. Never derive evidence from the question text.
  if(r?.source==='WORKSPACE_JIRA_OWNERSHIP_GATE' && (r.status==='NOT_FOUND'||r.status==='PROJECT_REQUIRED')){
   state.result=r;
@@ -883,7 +884,19 @@ async function runStructuredImpact(target,query){
 function pythonDiffLine(line){const kind=line.startsWith('+')?'added':line.startsWith('-')?'removed':'context';return `<div class="py-diff-line ${kind}">${esc(line)}</div>`;}
 function pythonCommitDate(c){if(c.committed_epoch==null)return 'Date unavailable';const d=new Date(Number(c.committed_epoch)*1000);return Number.isFinite(d.getTime())?d.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric',timeZone:'UTC'})+' UTC':'Date unavailable';}
 function pythonHistoryPager(h){if(!h||!['FOUND','STALE'].includes(h.status)||!h.page_size||!h.total_commits)return '';const page=Number(h.page),size=Number(h.page_size),total=Number(h.total_commits),pages=Math.ceil(total/size);if(!Number.isFinite(pages)||pages<1)return '';return `<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 0"><span class="muted">${(page-1)*size+1}–${Math.min(page*size,total)} of ${total} · Latest first · Page ${page} of ${pages}</span><button data-py-history-page="${page-1}" ${page<=1?'disabled':''}>Previous</button><button data-py-history-page="${page+1}" ${!h.has_next?'disabled':''}>Next</button></div>`;}
-function pythonCommit(c){const groups=new Map();for(const f of c.files||[]){groups.set(f.path,(f.changes||[]).map(x=>({hunk:x[0],line:x[1]})));}for(const m of c.matches||[]){if(!groups.has(m.path))groups.set(m.path,[]);groups.get(m.path).push(m);}const sha=esc((c.sha||'').slice(0,12));const url=String(c.commit_url||'');const link=/^https:\/\/(github\.com|bitbucket\.org|gitlab\.com)\//.test(url)?`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${sha} ↗ View Git commit</a>`:sha;return `<details class="ci-source-group"><summary>${esc(c.subject)} · ${esc(pythonCommitDate(c))} · ${esc(c.author_name||'Author unavailable')}</summary><div class="py-commit-link">${link}</div>${[...groups].map(([path,lines])=>{const metadata=tag=>[...new Set(lines.flatMap(m=>[...(m.hunk||'').matchAll(new RegExp(tag+':([^\\] ]+)','g'))].map(x=>x[1])))];const owners=metadata('CI_AST_OWNER'),fields=metadata('CI_FIELD_VALIDATOR');return `<div class="py-file"><h4>${esc(path)}</h4>${owners.length?`<div class="muted">Methods: ${esc(owners.join(', '))}</div>`:''}${fields.length?`<div class="muted">Validator fields: ${esc(fields.join(', '))}</div>`:''}<div class="py-diff">${lines.map(m=>pythonDiffLine(m.line||'')).join('')}</div></div>`;}).join('')}</details>`;}
+function pythonCommit(c){
+ const groups=new Map(), patches=new Map((c.git_diffs||[]).map(d=>[d.path,d]));
+ for(const f of c.files||[])groups.set(f.path,(f.changes||[]).map(x=>({hunk:x[0],line:x[1]})));
+ for(const m of c.matches||[]){if(!groups.has(m.path))groups.set(m.path,[]);groups.get(m.path).push(m);}
+ for(const path of patches.keys())if(!groups.has(path))groups.set(path,[]);
+ const sha=esc((c.sha||'').slice(0,12)),url=String(c.commit_url||'');
+ const link=/^https:\/\/(github\.com|bitbucket\.org|gitlab\.com)\//.test(url)?`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${sha} ↗ View Git commit</a>`:sha;
+ return `<details class="ci-source-group"><summary>${esc(c.subject)} · ${esc(pythonCommitDate(c))} · ${esc(c.author_name||'Author unavailable')}</summary><div class="py-commit-link">${link}</div>${c.change_classification?`<p class="muted">Change classification: ${esc(c.change_classification.replaceAll('_',' '))}</p>`:''}${[...groups].map(([path,lines])=>{
+ const metadata=tag=>[...new Set(lines.flatMap(m=>[...(m.hunk||'').matchAll(new RegExp(tag+':([^\\] ]+)','g'))].map(x=>x[1])))];
+ const owners=metadata('CI_AST_OWNER'),fields=metadata('CI_FIELD_VALIDATOR'),patch=patches.get(path),verified=[...new Set(lines.map(m=>m.verified_owner).filter(Boolean))];
+ return `<div class="py-file"><h4>${esc(path)}</h4>${owners.length?`<div class="muted">Methods: ${esc(owners.join(', '))}</div>`:''}${fields.length?`<div class="muted">Validator fields: ${esc(fields.join(', '))}</div>`:''}${verified.length?`<div class="muted">Verified owners: ${esc(verified.join(', '))}</div>`:''}${lines.length?`<details class="ci-source-group"><summary>Indexed matching lines (${lines.length})</summary><div class="py-diff">${lines.map(m=>pythonDiffLine(m.line||'')).join('')}</div></details>`:''}${patch?.status==='AVAILABLE'?`<details class="ci-source-group" open><summary>Actual Git diff${patch.truncated?' (truncated)':''}</summary><div class="py-diff">${String(patch.diff||'').split('\n').map(pythonDiffLine).join('')}</div></details>`:notice('Full Git diff unavailable; indexed lines are not a complete patch.'+(patch?.reason?' '+patch.reason:''))}</div>`;
+ }).join('')||notice('No changed-file lines returned')}</details>`;
+}
 function pythonJiraGroups(r){
  const groups=new Map(), unlinked=[];
  const ensure=key=>{if(!groups.has(key))groups.set(key,{key,requirement:null,commits:new Map()});return groups.get(key);};
@@ -897,11 +910,16 @@ function pythonJiraGroups(r){
  }
  return {groups:[...groups.values()],unlinked};
 }
+function pythonHistoryCoverage(h){
+ if(!h)return '';
+ return (h.owner_scope_verified===false?notice('Class scope verification was incomplete for some historical candidates; results may be partial.'):'')+
+ (h.assignment_search_complete===false?notice('Assignment history recovery was incomplete; returned commit counts are lower bounds.'):'');
+}
 function pythonGroupedEvidence(r){
  const {groups,unlinked}=pythonJiraGroups(r),history=r.history;
  const unavailable=history&&['INDEX_REQUIRED','NOT_STARTED','FAILED','RUNNING'].includes(history.status);
- const warning=unavailable?notice('Git history unavailable ('+history.status+'). Sync project before interpreting commit counts.'):history?.status==='STALE'?notice('Showing last published Git history. New or removed commits may not be reflected. Sync project to refresh.'):'';
- const cards=groups.map((g,i)=>`<details class="ci-source-group py-jira-group" ${i===0?'open':''}><summary>${jiraTitle(g.key)} · ${esc(g.requirement?.title||'Requirement not indexed')}${unavailable?' · History unavailable':history?' · '+g.commits.size+' commit(s) on this page':''}</summary><div class="py-jira-body">${g.requirement?(g.requirement.requirement&&g.requirement.requirement!==g.requirement.title?`<p>${esc(g.requirement.requirement)}</p>`:''):notice('No indexed requirement for this JIRA.')}${history?`<h4>Associated historical commits (${unavailable?'unknown':g.commits.size})</h4>${[...g.commits.values()].map(pythonCommit).join('')||notice(unavailable?'Historical evidence unavailable; count unknown.':'No associated commits on this page')}`:''}</div></details>`).join('');
+ const warning=pythonHistoryCoverage(history)+(unavailable?notice('Git history unavailable ('+history.status+'). Sync project before interpreting commit counts.'):history?.status==='STALE'?notice('Showing last published Git history. New or removed commits may not be reflected. Sync project to refresh.'):'');
+ const cards=groups.map((g,i)=>`<details class="ci-source-group py-jira-group" ${i===0?'open':''}><summary>${jiraTitle(g.key)} · ${esc(g.requirement?.title||'Requirement not indexed')}${g.requirement?.reference_warning?' · Document reference not corroborated':''}${unavailable?' · History unavailable':history?' · '+g.commits.size+' commit(s) on this page':''}</summary><div class="py-jira-body">${g.requirement?(g.requirement.requirement&&g.requirement.requirement!==g.requirement.title?`<p>${esc(g.requirement.requirement)}</p>`:''):notice('No indexed requirement for this JIRA.')}${history?`<h4>Associated historical commits (${unavailable?'unknown':g.commits.size})</h4>${[...g.commits.values()].map(pythonCommit).join('')||notice(unavailable?'Historical evidence unavailable; count unknown.':'No associated commits on this page')}`:''}</div></details>`).join('');
  return `<section class="ci-impact-panel"><h4>JIRA evidence · ${groups.length}</h4>${warning}${history&&!unavailable?`<p class="muted">Historical commits on this page: ${(history.commits||[]).length}${history.total_commits!=null?' / '+esc(history.total_commits):''}. A commit associated with multiple JIRAs appears under each.</p>`:''}${cards||notice('No JIRA associations returned')}${unlinked.length?`<details class="ci-source-group py-jira-group" open><summary>Commits without JIRA association · ${unlinked.length}</summary><div class="py-jira-body">${unlinked.map(pythonCommit).join('')}</div></details>`:''}</section>`;
 }
 function pythonDocumentEvidence(r){
@@ -909,11 +927,74 @@ function pythonDocumentEvidence(r){
  function add(d){const name=String(d.document||'Unknown document'),file=name.split('#')[0],key=JSON.stringify([file,d.version]),identity=JSON.stringify([name,d.version,d.chunk]);if(seen.has(identity))return;seen.add(identity);if(!groups.has(key))groups.set(key,{file,rows:[]});groups.get(key).rows.push(d);}
  for(const d of r.business_evidence||[])add(d);
  for(const m of r.mappings||[])add({document:m.document+':'+m.row_number,version:m.version,chunk:0,content:m.rule,evidence_category:'MAPPING'});
- const panels=[...groups.values()].map(g=>{const rows=g.rows.map(d=>{let content=String(d.content||''),record=null;const start=content.indexOf('\n{');if(start>=0){try{record=JSON.parse(content.slice(start+1));}catch{}}const locator=String(d.document||'').split('#')[1]||(d.evidence_label||'Document excerpt');if(content.startsWith(locator+'\n'))content=content.slice(locator.length+1);return `<div class="py-file"><h4>${esc(locator.replace(/:(\d+)$/,' · Row $1'))}</h4>${d.evidence_category==='QA'?'<p class="muted">QA evidence — execution not verified'+(d.corroboration_status==='CONTENT_NOT_CORROBORATED'?' · JIRA reference not corroborated':'')+'</p>':''}${record&&typeof record==='object'&&!Array.isArray(record)?`<table><tbody>${Object.entries(record).map(([k,v])=>`<tr><th>${esc(k)}</th><td>${esc(String(v??''))}</td></tr>`).join('')}</tbody></table>`:`<div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(content)}</div>`}</div>`;}).join('');return `<details class="ci-source-group" open><summary>${esc(g.file.split('/').pop())} · ${g.rows.length} evidence item(s)</summary>${rows}</details>`;}).join('');
- return `<section class="ci-impact-panel"><h4>${r.retrieval_dsl?.intent==='qa_test_cases'?'QA test cases':r.retrieval_dsl?.intent==='attribute_mapping'?'Attribute mappings':'Document, mapping and QA evidence'} · ${groups.size} file version(s)</h4>${panels||notice('No corroborated document evidence returned. Raw candidates are available in technical details.')}</section>`;
+ const panels=[...groups.values()].map(g=>{const rows=g.rows.map(d=>{let content=String(d.content||''),record=null;const start=content.indexOf('\n{');if(start>=0){try{record=JSON.parse(content.slice(start+1));}catch{}}const locator=String(d.document||'').split('#')[1]||(d.evidence_label||'Document excerpt');if(content.startsWith(locator+'\n'))content=content.slice(locator.length+1);return `<div class="py-file"><h4>${esc(locator.replace(/:(\d+)$/,' · Row $1'))}</h4>${d.evidence_category==='QA'?'<p class="muted">QA evidence — execution not verified'+(d.corroboration_status==='CONTENT_NOT_CORROBORATED'&&!d.reference_conflict_jira_keys?.length?' · JIRA reference not corroborated':'')+'</p>':''}${d.reference_conflict_jira_keys?.length?'<p class="muted">JIRA reference not corroborated: '+esc(d.reference_conflict_jira_keys.join(', '))+' · Verify association</p>':''}${record&&typeof record==='object'&&!Array.isArray(record)?`<table><tbody>${Object.entries(record).map(([k,v])=>`<tr><th>${esc(k)}</th><td>${esc(String(v??''))}</td></tr>`).join('')}</tbody></table>`:`<div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(content)}</div>`}</div>`;}).join('');return `<details class="ci-source-group" open><summary>${esc(g.file.split('/').pop())} · ${g.rows.length} evidence item(s)</summary>${rows}</details>`;}).join('');
+ return `<section class="ci-impact-panel"><h4>${r.retrieval_dsl?.intent==='qa_test_cases'?'QA test cases':r.retrieval_dsl?.intent==='attribute_mapping'?'Attribute mappings':'Document, mapping and QA evidence'} · ${groups.size} file version(s)</h4>${panels||notice('No matching indexed document rows returned. This does not establish that no document or test case exists.')}</section>`;
 }
-function pythonReferenceWarnings(r){const warnings=new Map();for(const x of r.jira_reference_warnings||[])warnings.set(x.jira_id,x.title||'');for(const x of r.reference_conflicts||[])if(!warnings.has(x.jira_id))warnings.set(x.jira_id,'');return [...warnings].map(([key,title])=>notice('Document reference '+key+' is not corroborated by JIRA'+(title?': '+title:'.'))).join('')+(r.qa_requirements||[]).map(x=>notice('QA requirement '+x.jira_id+': '+(x.requirement||x.title||''))).join('');}
-function pythonGapEvidence(r){const g=r.implementation_gap;if(!g)return '';return `<section class="ci-impact-panel"><h4>Requirement-to-code comparison</h4><p>${esc(g.scope)}${g.commit?' · '+esc(g.commit.slice(0,12)):''}</p>${g.reason?notice(g.reason):''}${(g.checks||[]).map(c=>`<div class="py-file"><h4>${esc(c.jira_id)} · ${esc(c.status)}</h4>${c.reason?notice(c.reason):`<p>${esc(c.path)}:${esc(c.line)} · ${esc(c.symbol)}</p><table><tbody>${c.expected.map(v=>`<tr><td>${esc(v)}</td><td>${c.missing.includes(v)?'Missing from configuration':'Present in configuration'}</td></tr>`).join('')}</tbody></table><p>Membership evidence: ${esc(c.membership_evidence.map(x=>x.path+':'+x.line).join(', '))}</p>`}</div>`).join('')}<p class="muted">Runtime rejection and test execution are not verified.</p></section>`;}
+function pythonReferenceWarnings(r){const warnings=new Map();for(const x of r.jira_reference_warnings||[])warnings.set(x.jira_id,x.title||'');for(const x of r.reference_conflicts||[])if(!warnings.has(x.jira_id))warnings.set(x.jira_id,'');return [...warnings].map(([key,title])=>notice('Document reference '+key+' is not corroborated by JIRA'+(title?': '+title:'.')+((r.jira_reference_warnings||[]).find(x=>x.jira_id===key)?.reference_warning?' — Verify attribute association; document evidence retained.':''))).join('')+(r.qa_requirements||[]).map(x=>notice('QA requirement '+x.jira_id+': '+(x.requirement||x.title||''))).join('');}
+function pythonGapCheck(c){
+ const title=`<h4>${esc(c.jira_id)} · ${esc(c.status)}</h4>`;
+ let detail='';
+ if(c.reason){
+  detail=notice(c.reason)+(c.candidates||[]).map(x=>`<div class="ev-line">${esc(x.path)}:${esc(x.line)} · ${esc(x.symbol)} · ${esc(x.pattern??'Non-literal or unsupported pattern')}</div>`).join('');
+ }else if(c.constraint==='EXACT_DIGIT_COUNT'){
+  detail=`<p>${esc(c.path)}:${esc(c.line)} · ${esc(c.symbol)}</p><table><tbody><tr><th>Required digit count</th><td>${esc(c.expected_length)}</td></tr><tr><th>Current declared digit count</th><td>${esc(c.implemented_length)}</td></tr><tr><th>Current source pattern</th><td><code>${esc(c.pattern)}</code></td></tr></tbody></table><p>${c.status==='REQUIREMENT_CONFLICT'?'The committed field pattern conflicts with the indexed requirement.':'The committed field pattern matches the indexed exact-digit constraint.'}</p>`;
+ }else{
+  detail=`<p>${esc(c.path)}:${esc(c.line)} · ${esc(c.symbol)}</p><table><tbody>${(c.expected||[]).map(v=>`<tr><td>${esc(v)}</td><td>${(c.missing||[]).includes(v)?'Missing from configuration':'Present in configuration'}</td></tr>`).join('')}</tbody></table><p>Membership evidence: ${esc((c.membership_evidence||[]).map(x=>x.path+':'+x.line).join(', '))}</p>`;
+ }
+ return `<div class="py-file">${title}${detail}</div>`;
+}
+function pythonGapEvidence(r){
+ const g=r.implementation_gap;if(!g)return '';
+ return `<section class="ci-impact-panel"><h4>Requirement-to-code comparison</h4><p>${esc(g.scope)}${g.commit?' · '+esc(g.commit.slice(0,12)):''}</p>${g.reason?notice(g.reason):''}${(g.checks||[]).map(pythonGapCheck).join('')}<p class="muted">Runtime rejection and test execution are not verified.</p></section>`;
+}
+function pythonRangeFileGroup(label,files,kind){
+ const statusNames={A:'Added',M:'Modified',D:'Deleted',R:'Renamed',C:'Copied',T:'Type changed'};
+ const rows=files.map(f=>`<div class="py-range-file"><span class="py-range-status ${kind}">${esc(statusNames[String(f.status||'')[0]]||f.status||'Changed')}</span><code>${f.old_path?esc(f.old_path)+' → ':''}${esc(f.path)}</code></div>`).join('');
+ return `<details class="ci-source-group py-range-list" ${files.length?'open':''}><summary>${esc(label)} <span class="ci-source-count">${files.length} ${files.length===1?'file':'files'}</span></summary><div class="py-range-files">${rows||'<p class="muted">None</p>'}</div></details>`;
+}
+function pythonRangeNetFiles(c){
+ // Compatibility with older comparison exports: do not reinterpret quoted paths.
+ const raw=Array.isArray(c.changed_files)?c.changed_files:[];
+ if(!Array.isArray(c.file_changes))return `<h4>Net changed files · ${raw.length}</h4>${raw.map(x=>`<div class="ev-line">${esc(x)}</div>`).join('')}`;
+ const files=c.file_changes, status=f=>String(f.status||'')[0];
+ const groups=[['New files','added',f=>status(f)==='A'],['Modified existing files','modified',f=>status(f)==='M'||status(f)==='T'],['Deleted files','deleted',f=>status(f)==='D'],['Renamed / copied files','renamed',f=>status(f)==='R'||status(f)==='C'],['Other changes','other',f=>!['A','M','T','D','R','C'].includes(status(f))]];
+ return `<h4>Net changed files · ${files.length}</h4><p class="muted">Changes between the selected Git snapshots, including intervening JIRAs.</p><div class="py-range-grid">${groups.map(([label,kind,match],i)=>{const rows=files.filter(match);return (i<2||rows.length)?pythonRangeFileGroup(label,rows,kind):'';}).join('')}</div>`;
+}
+function pythonTicketFileChanges(c){
+ const f=c.ticket_file_comparison;
+ if(!f||f.status!=='FOUND')return notice(f?.reason||'Ticket file comparison is unavailable in this response.');
+ const keys=[c.start?.jira_id,c.end?.jira_id].filter(Boolean);
+ const changes=(path,key)=>{
+  const records=f.by_jira?.[key]?.[path]||[];
+  return `<div class="py-range-ticket-diffs"><h5>${jiraTitle(key)} · ${records.length} commit(s)</h5>${records.map(rec=>`<details class="ci-source-group"><summary><span>${esc((rec.sha||'').slice(0,12))} · ${esc(rec.subject||'')}</span><span class="ci-source-count">${esc(rec.status||'')}</span></summary><div class="py-range-diff-body">${rec.patch_status==='AVAILABLE'?`<p class="muted">Actual commit-parent Git diff${rec.truncated?' · Truncated':''}</p><div class="py-diff">${String(rec.diff||'').split('\n').map(pythonDiffLine).join('')}</div>`:notice(rec.reason||'Commit-parent patch unavailable.')}</div></details>`).join('')}</div>`;
+ };
+ const file=(path,tickets)=>`<details class="ci-source-group py-range-path"><summary><code>${esc(path)}</code></summary><div class="py-range-grid">${tickets.map(key=>changes(path,key)).join('')}</div></details>`;
+ const group=(title,paths,tickets)=>`<details class="ci-source-group py-range-list" open><summary>${title}<span class="ci-source-count">${paths.length} ${paths.length===1?'file':'files'}</span></summary><div class="py-range-files">${paths.map(path=>file(path,tickets)).join('')||'<p class="muted">None</p>'}</div></details>`;
+ const common=f.common_files||[];
+ return `<h4>JIRA file comparison</h4><p class="muted">Files touched by exact ticket-linked commits, independent of the range page. Expand a file to compare each JIRA’s own commit-parent differences.</p>${group('Common files · Both JIRAs',common,keys)}<div class="py-range-grid">${keys.map(key=>group('Unique files · '+jiraTitle(key),f.unique_files?.[key]||[],[key])).join('')}</div>`;
+}
+function pythonTicketRange(r){
+ const h=r.history||{},c=h.comparison||{},found=h.status==='FOUND';
+ const reqs=new Map((r.requirements||[]).map(x=>[x.jira_id,x]));
+ const candidates=Object.entries(c.ticket_commits||{});
+ const keys=found?[c.start?.jira_id,c.end?.jira_id].filter(Boolean):candidates.map(([key])=>key);
+ const byKey=new Map(candidates);
+ const card=(key,i)=>{
+  const v=byKey.get(key)||{},req=reqs.get(key),e=key===c.start?.jira_id?c.start:key===c.end?.jira_id?c.end:null;
+  const boundary=found?(i===0?'Earlier boundary':'Later boundary'):'Ticket';
+  return `<article class="py-range-ticket"><div class="py-range-ticket-head"><span class="muted">${boundary}</span><strong>${jiraTitle(key)}</strong><span class="py-range-count">${esc(v.count??0)} linked commit(s)</span></div><h4>${esc(req?.title||'JIRA requirement not indexed')}</h4>${req?.requirement&&req.requirement!==req.title?`<p>${esc(req.requirement)}</p>`:''}${e?`<div class="py-range-boundary"><code>${esc((e.sha||'').slice(0,12))}</code><span>${esc(e.subject||'')}</span><small>${esc(pythonCommitDate(e))}</small></div>`:''}<details class="ci-source-group"><summary>Linked commits <span class="ci-source-count">${esc(v.count??0)}</span></summary><div class="py-range-files">${(v.candidates||[]).map(x=>`<div class="ev-line"><code>${esc((x.sha||'').slice(0,12))}</code> · ${esc(x.subject||'')}</div>`).join('')||'<p class="muted">No linked commits returned</p>'}${v.truncated?notice('Candidate list truncated'):''}</div></details></article>`;
+ };
+ const reqFallback=!found?pythonGroupedEvidence({...r,history:undefined}):'';
+ return `<section class="ci-impact-panel py-range-panel"><h3>Commits between JIRAs</h3><p class="muted">${esc(h.comparison_scope||'')}</p>${found?`<div class="py-range-metrics"><div><b>${esc(h.total_commits)}</b><span>Commits in range</span></div><div><b>${esc((c.file_changes||c.changed_files||[]).length)}</b><span>Net changed files</span></div><div><b>${esc(c.ticket_file_comparison?.status==='FOUND'?c.ticket_file_comparison.common_files.length:'—')}</b><span>Common ticket files</span></div><div><b>${esc(Array.isArray(c.file_changes)?c.file_changes.filter(x=>x.status==='A').length:'—')}</b><span>New files in range</span></div></div>`:''}<div class="py-range-grid">${keys.map(card).join('')}</div>${found?pythonTicketFileChanges(c)+pythonRangeNetFiles(c)+`<details class="ci-source-group"><summary>Actual endpoint-to-endpoint Git diff${c.truncated?' (truncated)':''}</summary><div class="py-diff">${String(c.diff||'').split('\n').map(pythonDiffLine).join('')}</div></details><details class="ci-source-group" open><summary>Intermediate commits <span class="ci-source-count">${esc((h.commits||[]).length)} on this page / ${esc(h.total_commits)} total</span></summary><div class="py-range-files">${(h.commits||[]).map(pythonCommit).join('')||notice('No intervening commits; endpoints may be the same snapshot.')}</div></details>`:notice((c.reason||h.status||'Unavailable')+(c.missing_jira_keys?.length?': '+c.missing_jira_keys.join(', '):''))}</section>${reqFallback}`;
+}
+function pythonMappingGaps(r){
+ const g=r.mapping_gap;if(!g)return '';
+ return `<section class="ci-impact-panel"><h4>Mapping documentation gaps · ${(g.findings||[]).length}</h4><p class="muted">${esc(g.scope)} · ${esc(g.checked_rows)} rows checked</p>${(g.findings||[]).map(x=>`<div class="py-file"><h4>${esc(x.mapping_id)} · ${esc(x.document)} · ${esc(x.version)}</h4>${(x.fields||[]).map(f=>`<div class="ev-line">${esc(f.field)}: ${esc(f.value||'Not specified')} · ${esc(f.status)}</div>`).join('')}</div>`).join('')||notice(g.status==='NOT_FOUND'?'No matching mapping rows.':'No explicit unresolved mapping fields found.')}</section>`;
+}
+function pythonUnconfirmedTickets(r){
+ const rows=r.requirements_without_confirmed_history||[];if(!rows.length)return '';
+ return `<section class="ci-impact-panel"><h4>Related JIRAs without confirmed Git history · ${rows.length}</h4><p class="muted">Business topic references only; not historical implementation evidence.</p>${rows.map(x=>`<div class="ev-line">${jiraTitle(x.jira_id)} · ${esc(x.title||'')}<p>${esc(x.requirement||'')}</p></div>`).join('')}</section>`;
+}
 function pythonScopedEvidence(r){
  const sources=r.retrieval_dsl?.sources;
  if(!Array.isArray(sources))return pythonGapEvidence(r)+pythonReferenceWarnings(r)+pythonGroupedEvidence(r)+pythonDocumentEvidence(r);
@@ -921,12 +1002,56 @@ function pythonScopedEvidence(r){
  const docs={...r,business_evidence:(r.business_evidence||[]).filter(d=>broad||has(d.evidence_category)),mappings:broad||has('MAPPING')?r.mappings:[]};
  const history=r.history;
  const gitOnly=has('GIT')&&!has('JIRA');
- const git=gitOnly?`<section class="ci-impact-panel"><h4>Git history · ${esc(history?.total_commits??'Unknown')}</h4>${history?.status!=='FOUND'?notice('Git history status: '+(history?.status||'Unavailable')):''}${(history?.commits||[]).map(pythonCommit).join('')}</section>`:'';
+ const git=gitOnly?`<section class="ci-impact-panel"><h4>Git history · ${esc(history?.total_commits??'Unknown')}</h4>${history?.status!=='FOUND'?notice('Git history status: '+(history?.status||'Unavailable')):''}${pythonHistoryCoverage(history)}${history?.scope?`<p class="muted">${esc(history.scope)}</p>`:''}${(history?.commits||[]).map(pythonCommit).join('')}</section>`:'';
  return (has('SOURCE_CODE')?pythonGapEvidence(r):'')+(has('JIRA')?pythonReferenceWarnings(r)+pythonGroupedEvidence({...r,history:has('GIT')?history:undefined}):git)+(broad||has('QA')||has('MAPPING')?pythonDocumentEvidence(docs):'');
 }
-function renderPythonAnswer(r){$('mainTitle').textContent='Results';const pager=pythonHistoryPager(r.history);$('mainBody').innerHTML=pager+pythonScopedEvidence(r)+pager+technicalDetails(r);document.querySelectorAll('[data-py-history-page]').forEach(b=>b.onclick=async()=>{const project=state.project,original=state.question,result=state.result;const base=String(r.question||original).trim().replace(/[.?]+$/,'').replace(/\s+page\s+\d+$/i,'');document.querySelectorAll('[data-py-history-page]').forEach(x=>x.disabled=true);try{const next=await api('/api/python-intelligence/ask?'+new URLSearchParams({question:base+' page '+b.dataset.pyHistoryPage}));if(state.project!==project||state.question!==original||state.result!==result||state.view!=='ask')return;state.result=next;renderPythonAnswer(next);}catch(e){if(state.result===result){renderPythonAnswer(r);$('mainBody').insertAdjacentHTML('afterbegin',notice(e.message));}}});}
+function pythonConfigurationDefaults(e){
+ const rows=e.configuration_defaults||[];
+ if(!rows.length)return '';
+ return `<section class="ci-impact-panel"><h4>Configuration-backed attribute defaults</h4><p class="muted">Committed repository configuration only. Runtime overrides and factory execution are not verified.</p>${rows.map(x=>`<div class="py-file"><h4>${esc(x.section)}.${esc(x.key)}</h4><p>${esc(x.status.replaceAll('_',' '))}${x.repository_default!=null?' · Repository default: '+esc(x.repository_default):''}</p><div class="muted">${esc(x.declaration_path)}:${esc(x.declaration_line)} · ${esc(x.lookup_basis.replaceAll('_',' '))}</div><pre>${esc(x.lookup)}</pre>${(x.values||[]).map(v=>`<div class="ev-line">${esc(v.path)}:${esc(v.line)} · ${esc(v.value_kind.replaceAll('_',' '))} · <code>${esc(v.value)}</code></div>`).join('')||notice('No matching committed configuration value established.')}</div>`).join('')}</section>`;
+}
+function pythonSourcePanel(r){
+ const e=r.source_evidence||{}, refs=e.references||[], groups=new Map();
+ for(const x of refs){if(!groups.has(x.path))groups.set(x.path,[]);groups.get(x.path).push(x);}
+ return pythonConfigurationDefaults(e)+`<section class="ci-impact-panel"><h4>Python source evidence · ${refs.length} references · ${groups.size} files</h4><p class="muted">${esc(e.scope||'Static source evidence')} · ${esc(e.status||'Unavailable')}${r.intent==='current_attribute' && e.declaration_status?' · Explicit declaration: '+esc(e.declaration_status.replaceAll('_',' ')):''}</p>${[...groups].map(([path,rows])=>`<details class="ci-source-group"><summary>${esc(path)} · ${rows.length} references</summary>${rows.map(x=>`<div class="ev-line">${esc(x.owner||'Module')} · line ${esc(x.line)} · ${esc(x.reference_kind)}<pre>${esc(x.expression||'')}</pre>${(x.conditions||[]).map(c=>`<div class="muted">Condition: <code>${esc(c)}</code></div>`).join('')}${(x.decorators||[]).length?`<div class="muted">Decorators: ${esc(x.decorators.join(', '))}</div>`:''}</div>`).join('')}</details>`).join('')||notice('No source references returned')}</section>`;
+}
+function pythonImpactPanel(r,focus='all'){
+ const refs=r.source_evidence?.references||[], docs=r.business_evidence||[], ops=r.operation_evidence?.operations||[];
+ const methods=new Set(refs.filter(x=>x.owner_kind==='method').map(x=>x.path+':'+x.owner));
+ const metrics=[[ops.length,'Candidate REST operations'],[methods.size,'Python methods'],[new Set(refs.map(x=>x.path)).size,'Source files'],[(r.requirements||[]).length,'Indexed JIRAs'],[docs.filter(x=>x.evidence_category==='QA').length,'QA evidence rows']];
+ const toolbar=`<div class="ci-impact-toolbar">${[['all','Complete impact'],['apis','Affected APIs'],['mapping','Mapping documents'],['qa','Existing QA cases'],['history','Historical impact']].map(([key,label])=>`<button data-python-focus="${key}" class="${focus===key?'selected':''}">${label}</button>`).join(' ')}</div>`;
+ const apiPanel=`<section class="ci-impact-panel"><h4>Candidate REST operations</h4><p class="muted">Direct static associations only; router-local paths, not verified mounted endpoints or execution paths.</p>${r.operation_evidence?.status==='PARTIAL'?notice('API route scan incomplete; these are the candidates found so far. Unscanned files do not imply no impact.') : r.operation_evidence?.status==='UNAVAILABLE'?notice('API route evidence unavailable; no conclusion about affected endpoints can be drawn.') : ''}${ops.map(o=>`<div class="ev-line">${esc(o.method)} ${esc(o.path||'(router root)')}<small>${esc(o.file)}:${esc(o.line)} · ${esc(o.reason)}${o.path_scope==='DECLARED_PATH_ONLY'?' · Router prefix unresolved':''}</small></div>`).join('')||notice('No REST operation association established')}</section>`;
+ const docPanel=category=>pythonDocumentEvidence({...r,business_evidence:docs.filter(x=>x.evidence_category===category),mappings:category==='MAPPING'?r.mappings:[]});
+ const qa=()=>`<p class="muted">Existing QA evidence for regression review; no new tests generated or executed.</p>`+docPanel('QA');
+ const warnings=focus==='apis'?'':pythonReferenceWarnings(r);
+ return toolbar+warnings+(focus==='all'?`<section class="ci-impact-highlights"><h3>Pre-development impact overview</h3><div class="ci-impact-metrics">${metrics.map(([n,l])=>`<div><b>${n}</b><span>${l}</span></div>`).join('')}</div></section>`+apiPanel+pythonSourcePanel(r)+pythonGroupedEvidence(r)+docPanel('MAPPING')+qa():focus==='apis'?apiPanel:focus==='mapping'?docPanel('MAPPING'):focus==='qa'?qa():pythonGroupedEvidence(r));
+}
+function pythonResultBody(r){if(r.status==='INTENT_UNAVAILABLE')return notice(r.reason||'Intent unavailable');if(r.intent==='jira_comparison')return pythonTicketRange(r);if(r.intent==='symbol_impact')return pythonImpactPanel(r);return (r.source_evidence?pythonSourcePanel(r):'')+pythonMappingGaps(r)+pythonScopedEvidence(r)+pythonUnconfirmedTickets(r);}
+function bindPythonFocus(r){document.querySelectorAll('[data-python-focus]').forEach(b=>b.onclick=()=>{const panel=$('pythonResultBody');if(!panel)return;panel.innerHTML=pythonImpactPanel(r,b.dataset.pythonFocus);bindPythonFocus(r);});}
+function renderPythonAnswer(r){$('mainTitle').textContent='Results';const pager=pythonHistoryPager(r.history);$('mainBody').innerHTML=pager+`<div id="pythonResultBody">${pythonResultBody(r)}</div>`+pager+technicalDetails(r);bindPythonFocus(r);document.querySelectorAll('[data-py-history-page]').forEach(b=>b.onclick=async()=>{const project=state.project,original=state.question,result=state.result;const base=String(r.question||original).trim().replace(/[.?]+$/,'').replace(/\s+page\s+\d+$/i,'');document.querySelectorAll('[data-py-history-page]').forEach(x=>x.disabled=true);try{const next=await api('/api/python-intelligence/ask?'+new URLSearchParams({question:base+' page '+b.dataset.pyHistoryPage}));if(state.project!==project||state.question!==original||state.result!==result||state.view!=='ask')return;state.result=next;renderPythonAnswer(next);}catch(e){if(state.result===result){renderPythonAnswer(r);$('mainBody').insertAdjacentHTML('afterbegin',notice(e.message));}}});}
 
-async function run(){if(!requireProject())return;const query=$('question').value.trim();if(!query)return;const project=state.project;state.question=query;state.view='ask';setView('ask');$('run').disabled=true;$('runState').textContent='Running';try{const r=await api('/api/python-intelligence/ask?'+new URLSearchParams({question:query}));if(state.project!==project)return;state.result=r;renderPythonAnswer(r);saveRecent(query);$('runState').textContent='Completed';}catch(e){$('mainBody').innerHTML=notice(e.message);$('runState').textContent='Failed'}finally{$('run').disabled=false}}
+async function run(){
+ if(!requireProject())return;
+ const query=$('question').value.trim();if(!query)return;
+ const project=state.project, id=++askRunId, epoch=++ciViewEpoch;
+ state.question=query;state.view='ask';state.result=null;state.investigation=null;setView('ask');
+ $('run').disabled=true;$('export').disabled=true;
+ $('runState').textContent='Running';$('mainTitle').textContent='Results';
+ $('mainBody').innerHTML=notice('Analyzing indexed evidence. Large repositories may take longer.');
+ const current=()=>id===askRunId&&epoch===ciViewEpoch&&state.project===project&&state.question===query&&state.view==='ask';
+ try{
+  const r=await api('/api/python-intelligence/ask?'+new URLSearchParams({question:query}));
+  if(!current())return;
+  state.result=r;renderPythonAnswer(r);saveRecent(query);$('runState').textContent='Completed';
+ }catch(e){
+  if(!current())return;
+  // Export this failed request, never silently export a previous answer.
+  state.result={project,question:query,status:'REQUEST_FAILED',http_status:e.httpStatus??null,reason:e.message||String(e),implementation_verified:false,execution_verified:false};
+  $('mainBody').innerHTML=notice(state.result.reason);$('runState').textContent='Failed';
+ }finally{
+  if(id===askRunId){$('run').disabled=!state.project;$('export').disabled=!state.project;}
+ }
+}
 function saveRecent(q){const norm=x=>x.toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();state.recent=[q,...state.recent.filter(x=>norm(x)!==norm(q))].slice(0,8);try{localStorage.setItem('ci_recent',JSON.stringify(state.recent))}catch{}renderRecent()}
 function renderRecent(){$('recent').innerHTML=state.recent.map(q=>`<button title="${esc(q)}" data-recent="${esc(q)}">◈ ${esc(q)}</button>`).join('')||'<div class="muted">No recent analyses</div>';document.querySelectorAll('[data-recent]').forEach(b=>b.onclick=()=>{if(!requireProject())return;$('question').value=b.dataset.recent;run()});updateProjectGate()}
 function showTab(tab){if(!requireProject())return;state.tab=tab;document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('selected',b.dataset.tab===tab));if(tab==='overview'){renderAnswer(state.result||{answer:'No analysis yet.'});return}const r=state.result||{};let html='';if(tab==='graph'){const paths=Object.values(r.commit_call_paths||{});html=paths.length?`<div class="graph-flow">${paths.map(p=>`<div class="code-node">${esc(fmt(p).slice(0,1800))}</div>`).join('')}</div>`:notice('No structured call graph returned by ASK. Use Impact Analysis to query verified graph services.')}else if(tab==='code')html=content(r);else if(tab==='mappings')html=r.source==='MAPPING_DOCUMENT_EVIDENCE'?mappingContent(r):notice('No mapping rows in this result.');else if(tab==='qa')html=Object.keys(r.test_suites||{}).length?`<div class="evidence">${esc(fmt(r.test_suites))}</div>`:notice('No QA payload in this answer. Ask for CAS-2 test cases.');else if(tab==='jira')html=Object.keys(r.git_commit_evidence||{}).length?`<div class="evidence">${esc(fmt(r.git_commit_evidence))}</div>`:notice('Use the JIRA navigation to search indexed requirements.');else html=notice(`Use the ${tab} workspace to load its live data.`);$('mainTitle').textContent=tab.toUpperCase()+' evidence';$('mainBody').innerHTML=html}
