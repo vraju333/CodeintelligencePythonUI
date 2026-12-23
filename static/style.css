@@ -159,3 +159,8 @@ body.ci-other-workspace #ciLive{display:none!important}
 .py-range-ticket-diffs h5{margin:4px 0 8px;font-size:13px;color:#c9e3f9}
 .py-range-ticket-diffs summary>span:first-child{overflow-wrap:anywhere;min-width:0}
 @media(max-width:900px){.py-range-grid{grid-template-columns:minmax(0,1fr)}.py-range-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Evidence links stay visible on collapsed commit and ticket summaries. */
+.ci-impact-panel .py-evidence-link,.ci-impact-panel [data-ci-jira-key] a{color:#a8d5ff;text-decoration:underline;text-underline-offset:2px;white-space:nowrap}
+.ci-impact-panel .py-evidence-link:hover,.ci-impact-panel [data-ci-jira-key] a:hover{color:#fff}
+.ci-impact-panel .py-evidence-link:focus-visible,.ci-impact-panel [data-ci-jira-key] a:focus-visible{outline:2px solid #93c5fd;outline-offset:3px;border-radius:2px}
